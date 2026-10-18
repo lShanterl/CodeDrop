@@ -2,9 +2,12 @@
 
 import { useState, useRef } from 'react';
 
-const CHUNK_SIZE = 16384;
-const BUFFER_THRESHOLD = 65536; // 64 KB - must be set on the channel before sending
+// modern browsers can handle 64kb chunks so the fix to the SCTP message was too strict
+//const CHUNK_SIZE = 16384;
+//const BUFFER_THRESHOLD = 65536; // 64 KB - must be set on the channel before sending
 
+const CHUNK_SIZE = 65536;
+const BUFFER_THRESHOLD = 8388608;
 type PeerConnectionMap = Map<string, RTCPeerConnection>;
 type DataChannelMap = Map<string, RTCDataChannel>;
 
@@ -45,6 +48,11 @@ export default function Home() {
   const hostFilesRef = useRef<FileData[]>([]);
   const roleRef = useRef<'host' | 'guest' | null>(null);
   const keepAliveRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // saves on device immediately skipping horrendously inneficient memory wise download
+  const fileWritersRef = useRef<Map<string, FileSystemWritableFileStream>>(new Map());
+  // saves in RAM first - used if not supporting file API
+  const unsupportedFilesRef = useRef<Map<string, Uint8Array[]>>(new Map());
 
   const addLog = (msg: string) => setTransferLog((prev) => [...prev, msg]);
 
@@ -217,13 +225,12 @@ export default function Home() {
   const setupFileReceiverChannel = (dc: RTCDataChannel) => {
     dc.binaryType = 'arraybuffer';
 
-    let fileBuffer: Uint8Array[] = [];
     let currentSize = 0;
     let expectedSize = 0;
     let fileName = '';
     let fileId = '';
 
-    dc.onmessage = (event) => {
+    dc.onmessage = async (event) => {
       if (typeof event.data === 'string') {
         try {
           const meta = JSON.parse(event.data);
@@ -231,7 +238,6 @@ export default function Home() {
             fileId = meta.id;
             fileName = meta.name;
             expectedSize = meta.size;
-            fileBuffer = [];
             currentSize = 0;
             setDownloads(prev => ({ ...prev, [fileId]: { progress: 0, name: fileName, status: 'downloading' } }));
             addLog(`Receiving file: ${fileName}`);
@@ -240,37 +246,88 @@ export default function Home() {
           console.error('Error parsing file metadata:', e);
         }
       } else if (event.data instanceof ArrayBuffer) {
-        fileBuffer.push(new Uint8Array(event.data));
         currentSize += event.data.byteLength;
 
         const pct = Math.min(Math.round((currentSize / expectedSize) * 100), 100);
 
-        setDownloads(prev => {
-          if (prev[fileId]?.progress === pct) return prev;
-          return { ...prev, [fileId]: { progress: pct, name: fileName, status: 'downloading' } };
-        });
+        const writable = fileWritersRef.current.get(fileId);
+        const unsupportedWritable = unsupportedFilesRef.current.get(fileId);
+        if(writable)  {
+          await writable.write(event.data);
 
-        if (currentSize >= expectedSize) {
-          setDownloads(prev => ({ ...prev, [fileId]: { progress: 100, name: fileName, status: 'completed' } }));
-          addLog(`Successfully downloaded: ${fileName}`);
+          setDownloads(prev => {
+            if(prev[fileId]?.progress === pct) return prev;
+            return { ...prev, [fileId]: { progress: pct, name: fileName, status: 'downloading' } };
+          })
 
-          const fileBlob = new Blob(fileBuffer as BlobPart[], { type: 'application/octet-stream' });
-          const downloadUrl = URL.createObjectURL(fileBlob);
-          const a = document.createElement('a');
-          a.href = downloadUrl;
-          a.download = fileName;
-          a.click();
-          URL.revokeObjectURL(downloadUrl);
-          fileBuffer = [];
+          if (currentSize >= expectedSize) {
+            await writable.close();
+            fileWritersRef.current.delete(fileId);
+            
+            setDownloads(prev => ({ ...prev, [fileId]: { progress: 100, name: fileName, status: 'completed' } }));
+            addLog(`Successfully downloaded and saved: ${fileName}`);
+          }
+        } // version for strict browsers such as safari or firefox
+        else if(unsupportedWritable){
+          unsupportedWritable.push(new Uint8Array(event.data));
+
+          if(currentSize >= expectedSize){
+            // reconstructing the file from RAM
+            const fileBlob = new Blob(unsupportedWritable as BlobPart[], { type: 'application/octet-stream' });
+            const downloadUrl = URL.createObjectURL(fileBlob);
+            const a = document.createElement('a');
+            a.href = downloadUrl;
+            a.download = fileName;
+            a.click();
+            URL.revokeObjectURL(downloadUrl);
+          }
+          // crucial to release RAM immediately after the file is being saved on device
+          unsupportedFilesRef.current.delete(fileId);  
+
+          setDownloads(prev => {
+            if(prev[fileId]?.progress === pct) return prev;
+            return { ...prev, [fileId]: { progress: pct, name: fileName, status: 'downloading' } };
+          });
+          addLog(`Successfully downloaded via fallback: ${fileName}`);
         }
       }
     };
   };
 
-  const requestDownload = (fileId: string) => {
-    const dc = Array.from(controlChannelsRef.current.values())[0];
-    if (dc && dc.readyState === 'open') {
-      dc.send(JSON.stringify({ type: 'request-file', fileId }));
+  const requestDownload = async (fileId: string) => {
+    const fileMeta = availableFiles.find(f => f.id === fileId);
+    const suggestedFileName = fileMeta ? fileMeta.name : 'downloaded_file';
+    try {
+      // 1. Prompt user to choose where to save the file
+
+      // if not having showSafeFilePicker in window - we use in RAM storage for unsupported browsers 
+      if (!('showSaveFilePicker' in window)) {
+        console.error("This browser does not support the File System Access API - saving in RAM");
+        unsupportedFilesRef.current.set(fileId, []);
+        const dc = Array.from(controlChannelsRef.current.values())[0];
+        if (dc && dc.readyState === 'open') {
+          dc.send(JSON.stringify({ type: 'request-file', fileId }));
+
+        }
+        return; 
+      }
+      // ignore the strict rules in ts that produced a false positive on vercel app
+      const handle = await (window as any).showSaveFilePicker({
+        suggestedName: suggestedFileName
+      });
+      
+      // 2. Open a writable stream directly to the hard drive
+      const writable = await handle.createWritable();
+      
+      // 3. Save it to the ref so the receiver function can find it
+      fileWritersRef.current.set(fileId, writable);
+
+      const dc = Array.from(controlChannelsRef.current.values())[0];
+      if (dc && dc.readyState === 'open') {
+        dc.send(JSON.stringify({ type: 'request-file', fileId }));
+      }
+    } catch (err) {
+
     }
   };
 
