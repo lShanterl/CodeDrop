@@ -368,7 +368,7 @@ export default function Home() {
             CodeDrop
           </h1>
           <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-950 border ${status.includes('CONNECTED') || status.includes('peer') ? 'text-emerald-400 border-emerald-950' : 'text-blue-400 border-slate-800'}`}>
-            <span className={`w-1.5 h-1.5 rounded-full ${status.includes('Disconnected') ? 'bg-slate-600' : 'bg-emerald-500 animate-pulse'}`}></span>
+            <span className={`w-1.5 h-1.5 rounded-full ${status.includes('Disconnected') ? 'bg-slate-600' : 'bg-emerald-500'}`}></span>
             Active
           </span>
         </div>
@@ -474,7 +474,7 @@ export default function Home() {
 
           <div className="flex-1 flex flex-col min-h-[150px]">
             <h4 className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <span className={`w-2 h-2 rounded-full ${status.includes('Disconnected') ? 'bg-slate-600' : 'bg-emerald-500 animate-pulse'}`}></span>
+              <span className={`w-2 h-2 rounded-full ${status.includes('Disconnected') ? 'bg-slate-600' : 'bg-emerald-500'}`}></span>
               Activity Log
             </h4>
             <div className="bg-slate-950 text-slate-300 p-4 rounded-xl flex-1 overflow-y-auto text-xs font-mono border border-slate-800 shadow-inner scrollbar-thin scrollbar-thumb-slate-800 scrollbar-track-transparent">
@@ -584,7 +584,7 @@ export default function Home() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
               {availableFiles.length === 0 ? (
                 <div className="col-span-full py-20 flex flex-col items-center justify-center text-slate-500 bg-slate-900/20 rounded-2xl border border-slate-800 text-center px-4">
-                  <svg className="w-10 h-10 mb-3 opacity-40 animate-pulse text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-10 h-10 mb-3 opacity-40 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z" />
                   </svg>
                   <p className="text-xs font-medium tracking-wide">Waiting for the host to upload files...</p>
