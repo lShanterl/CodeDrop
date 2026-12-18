@@ -1,27 +1,94 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-jetbrains-mono: var(--font-jetbrains-mono);
+  --bg: #ffffff;
+  --surface: #f6f6f6;
+  --fg: #171717;
+  --muted: #666666;
+  --border: #e0e0e0;
+  --btn-bg: #171717;
+  --btn-fg: #ffffff;
+  --btn-hover: #333333;
+  --ok: #2e6f4e;
+  --danger: #b91c1c;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --bg: #111111;
+    --surface: #191919;
+    --fg: #e8e8e8;
+    --muted: #8a8a8a;
+    --border: #2a2a2a;
+    --btn-bg: #e8e8e8;
+    --btn-fg: #111111;
+    --btn-hover: #cccccc;
+    --ok: #6ea882;
+    --danger: #f87171;
   }
 }
 
+@theme inline {
+  --color-surface: var(--surface);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-ok: var(--ok);
+  --color-danger: var(--danger);
+  --font-sans: var(--font-ibm-plex-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-jetbrains-mono);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.45rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .btn:hover {
+    background: var(--surface);
+    border-color: var(--muted);
+  }
+
+  .btn-primary {
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    border-color: var(--btn-bg);
+  }
+
+  .btn-primary:hover {
+    background: var(--btn-hover);
+    border-color: var(--btn-hover);
+  }
+
+  .input {
+    padding: 0.45rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.8125rem;
+  }
+
+  .input:focus {
+    outline: none;
+    border-color: var(--fg);
+  }
 }
