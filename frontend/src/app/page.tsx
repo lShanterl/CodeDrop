@@ -30,6 +30,17 @@ interface DownloadStatus {
   status: 'downloading' | 'completed';
 }
 
+type FileSystemWindow = Window & {
+  showSaveFilePicker?: (options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>;
+  showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle>;
+};
+
+let transferChannelSeq = 0;
+function nextTransferChannelId(): number {
+  transferChannelSeq += 1;
+  return transferChannelSeq;
+}
+
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
@@ -86,6 +97,7 @@ export default function Home() {
     hostFilesRef.current = updated;
     setHostFiles(updated);
     broadcastFileList(updated);
+    e.target.value = '';
   };
 
   const removeFile = (fileId: string) => {
@@ -194,7 +206,7 @@ export default function Home() {
     const peer = peersRef.current.get(guestId);
     if (!peer) return;
 
-    const fileDc = peer.createDataChannel(`file_${fileData.id}_${Math.random().toString(36).substr(2, 5)}`);
+    const fileDc = peer.createDataChannel(`file_${fileData.id}_${nextTransferChannelId()}`);
     fileDc.binaryType = 'arraybuffer';
     fileDc.bufferedAmountLowThreshold = BUFFER_THRESHOLD;
 
@@ -237,8 +249,23 @@ export default function Home() {
     let expectedSize = 0;
     let fileName = '';
     let fileId = '';
+    let writeQueue: Promise<void> = Promise.resolve();
 
-    dc.onmessage = async (event) => {
+    const finishFallbackDownload = (chunks: Uint8Array[], targetFileId: string, targetFileName: string) => {
+      const fileBlob = new Blob(chunks as BlobPart[], { type: 'application/octet-stream' });
+      const downloadUrl = URL.createObjectURL(fileBlob);
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = targetFileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+
+      unsupportedFilesRef.current.delete(targetFileId);
+      setDownloads(prev => ({ ...prev, [targetFileId]: { progress: 100, name: targetFileName, status: 'completed' } }));
+      addLog(`Successfully downloaded via fallback: ${targetFileName}`);
+    };
+
+    dc.onmessage = (event) => {
       if (typeof event.data === 'string') {
         try {
           const meta = JSON.parse(event.data);
@@ -249,97 +276,140 @@ export default function Home() {
             currentSize = 0;
             setDownloads(prev => ({ ...prev, [fileId]: { progress: 0, name: fileName, status: 'downloading' } }));
             addLog(`Receiving file: ${fileName}`);
+
+            if (expectedSize === 0) {
+              const writable = fileWritersRef.current.get(fileId);
+              const unsupportedWritable = unsupportedFilesRef.current.get(fileId);
+              const targetId = fileId;
+              const targetName = fileName;
+
+              if (writable) {
+                writeQueue = writeQueue.then(async () => {
+                  await writable.close();
+                  fileWritersRef.current.delete(targetId);
+                  setDownloads(prev => ({ ...prev, [targetId]: { progress: 100, name: targetName, status: 'completed' } }));
+                  addLog(`Successfully downloaded and saved: ${targetName}`);
+                }).catch((err) => {
+                  console.error('Error saving empty file:', err);
+                  fileWritersRef.current.delete(targetId);
+                  addLog(`Failed to save file: ${targetName}`);
+                });
+              } else if (unsupportedWritable) {
+                finishFallbackDownload(unsupportedWritable, targetId, targetName);
+              }
+            }
           }
         } catch (e) {
           console.error('Error parsing file metadata:', e);
         }
       } else if (event.data instanceof ArrayBuffer) {
-        currentSize += event.data.byteLength;
+        const chunk = event.data;
+        const targetId = fileId;
+        const targetName = fileName;
+        const targetExpected = expectedSize;
 
-        const pct = Math.min(Math.round((currentSize / expectedSize) * 100), 100);
+        const writable = fileWritersRef.current.get(targetId);
+        const unsupportedWritable = unsupportedFilesRef.current.get(targetId);
 
-        const writable = fileWritersRef.current.get(fileId);
-        const unsupportedWritable = unsupportedFilesRef.current.get(fileId);
-        if(writable)  {
-          await writable.write(event.data);
+        if (writable) {
+          writeQueue = writeQueue.then(async () => {
+            await writable.write(chunk);
+            currentSize += chunk.byteLength;
+            const pct = targetExpected > 0
+              ? Math.min(Math.round((currentSize / targetExpected) * 100), 100)
+              : 100;
 
-          setDownloads(prev => {
-            if(prev[fileId]?.progress === pct) return prev;
-            return { ...prev, [fileId]: { progress: pct, name: fileName, status: 'downloading' } };
-          })
-
-          if (currentSize >= expectedSize) {
-            await writable.close();
-            fileWritersRef.current.delete(fileId);
-            
-            setDownloads(prev => ({ ...prev, [fileId]: { progress: 100, name: fileName, status: 'completed' } }));
-            addLog(`Successfully downloaded and saved: ${fileName}`);
-          }
-        } // version for strict browsers such as safari or firefox
-        else if(unsupportedWritable){
-          unsupportedWritable.push(new Uint8Array(event.data));
-
-          if(currentSize >= expectedSize){
-            // reconstructing the file from RAM
-            const fileBlob = new Blob(unsupportedWritable as BlobPart[], { type: 'application/octet-stream' });
-            const downloadUrl = URL.createObjectURL(fileBlob);
-            const a = document.createElement('a');
-            a.href = downloadUrl;
-            a.download = fileName;
-            a.click();
-            URL.revokeObjectURL(downloadUrl);
-          }
-          // crucial to release RAM immediately after the file is being saved on device
-          unsupportedFilesRef.current.delete(fileId);  
-
-          setDownloads(prev => {
-            if(prev[fileId]?.progress === pct) return prev;
-            return { ...prev, [fileId]: { progress: pct, name: fileName, status: 'downloading' } };
+            if (currentSize >= targetExpected) {
+              await writable.close();
+              fileWritersRef.current.delete(targetId);
+              setDownloads(prev => ({ ...prev, [targetId]: { progress: 100, name: targetName, status: 'completed' } }));
+              addLog(`Successfully downloaded and saved: ${targetName}`);
+            } else {
+              setDownloads(prev => {
+                if (prev[targetId]?.progress === pct) return prev;
+                return { ...prev, [targetId]: { progress: pct, name: targetName, status: 'downloading' } };
+              });
+            }
+          }).catch((err) => {
+            console.error('Error writing file chunk:', err);
+            fileWritersRef.current.delete(targetId);
+            addLog(`Failed to save file: ${targetName}`);
           });
-          addLog(`Successfully downloaded via fallback: ${fileName}`);
+        } else if (unsupportedWritable) {
+          unsupportedWritable.push(new Uint8Array(chunk));
+          currentSize += chunk.byteLength;
+          const pct = targetExpected > 0
+            ? Math.min(Math.round((currentSize / targetExpected) * 100), 100)
+            : 100;
+
+          if (currentSize >= targetExpected) {
+            finishFallbackDownload(unsupportedWritable, targetId, targetName);
+          } else {
+            setDownloads(prev => {
+              if (prev[targetId]?.progress === pct) return prev;
+              return { ...prev, [targetId]: { progress: pct, name: targetName, status: 'downloading' } };
+            });
+          }
         }
       }
     };
   };
 
-  const requestDownload = async (fileId: string) => {
-    const fileMeta = availableFiles.find(f => f.id === fileId);
-    const suggestedFileName = fileMeta ? fileMeta.name : 'downloaded_file';
-    try {
-      // 1. Prompt user to choose where to save the file
-
-      // if not having showSafeFilePicker in window - we use in RAM storage for unsupported browsers 
-      if (!('showSaveFilePicker' in window)) {
-        console.error("This browser does not support the File System Access API - saving in RAM");
-        unsupportedFilesRef.current.set(fileId, []);
-        const dc = Array.from(controlChannelsRef.current.values())[0];
-        if (dc && dc.readyState === 'open') {
-          dc.send(JSON.stringify({ type: 'request-file', fileId }));
-
-        }
-        return; 
-      }
-      // ignore the strict rules in ts that produced a false positive on vercel app
-      const handle = await (window as any).showSaveFilePicker({
-        suggestedName: suggestedFileName
-      });
-      
-      // 2. Open a writable stream directly to the hard drive
-      const writable = await handle.createWritable();
-      
-      // 3. Save it to the ref so the receiver function can find it
-      fileWritersRef.current.set(fileId, writable);
-
-      const dc = Array.from(controlChannelsRef.current.values())[0];
-      if (dc && dc.readyState === 'open') {
-        dc.send(JSON.stringify({ type: 'request-file', fileId }));
-      }
-    } catch (err) {
-
+  const sendFileRequest = (fileId: string) => {
+    const dc = Array.from(controlChannelsRef.current.values())[0];
+    if (dc && dc.readyState === 'open') {
+      dc.send(JSON.stringify({ type: 'request-file', fileId }));
     }
   };
 
-  const requestAllDownloads = () => availableFiles.forEach(f => requestDownload(f.id));
+  const requestDownload = async (fileId: string) => {
+    const fileMeta = availableFiles.find(f => f.id === fileId);
+    const suggestedFileName = fileMeta ? fileMeta.name : 'downloaded_file';
+    const fsWindow = window as FileSystemWindow;
+    try {
+      // if not having showSaveFilePicker in window - we use in RAM storage for unsupported browsers
+      if (!fsWindow.showSaveFilePicker) {
+        unsupportedFilesRef.current.set(fileId, []);
+        sendFileRequest(fileId);
+        return;
+      }
+
+      const handle = await fsWindow.showSaveFilePicker({
+        suggestedName: suggestedFileName
+      });
+
+      const writable = await handle.createWritable();
+      fileWritersRef.current.set(fileId, writable);
+      sendFileRequest(fileId);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      console.error('Error starting download:', err);
+    }
+  };
+
+  const requestAllDownloads = async () => {
+    const fsWindow = window as FileSystemWindow;
+    if (!fsWindow.showDirectoryPicker) {
+      availableFiles.forEach(f => {
+        unsupportedFilesRef.current.set(f.id, []);
+        sendFileRequest(f.id);
+      });
+      return;
+    }
+
+    try {
+      const dirHandle = await fsWindow.showDirectoryPicker();
+      for (const f of availableFiles) {
+        const fileHandle = await dirHandle.getFileHandle(f.name, { create: true });
+        const writable = await fileHandle.createWritable();
+        fileWritersRef.current.set(f.id, writable);
+        sendFileRequest(f.id);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      console.error('Error downloading all files:', err);
+    }
+  };
 
   const redownload = (fileId: string) => {
     setDownloads(prev => {
@@ -392,7 +462,18 @@ export default function Home() {
         setStatus('Room Created');
       }
 
-      if (msg.type === 'joined-room' && msg.success) setStatus('Joined room! Waiting for host...');
+      if (msg.type === 'joined-room') {
+        if (msg.success) {
+          setStatus('Joined room! Waiting for host...');
+        } else {
+          const failedCode = activeRoomCodeRef.current;
+          setStatus('Room not found');
+          setIsHostRole(null);
+          roleRef.current = null;
+          activeRoomCodeRef.current = '';
+          addLog(failedCode ? `Room ${failedCode} not found` : 'Room not found');
+        }
+      }
 
       if (msg.type === 'guest-joined') {
         setStatus('Peer connected');
